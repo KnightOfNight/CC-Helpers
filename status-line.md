@@ -197,6 +197,7 @@ accepts `null`. An unknown color name shows no color, and `--check` reports it.
 | `max_width` | `0` | always shorten the value to this many columns with `…`, not counting the icon (0 = no limit) |
 | `trim` | `"end"` | which end `…` cuts: `"end"` or `"start"` (`cwd` uses `"start"` so the end of the path stays) |
 | `shrink` | `false` | when the row is too wide, allow shortening this section instead of dropping others (on for `cwd` and `session_name`) |
+| `min_width` | `20` | with `shrink` on, the fewest columns of the value that fitting leaves, not counting the icon (values below 2 act as 2) |
 
 An option with the wrong type, such as `"bar": "10"`, is ignored in favor of the
 default, and `--check` reports it.
@@ -376,8 +377,9 @@ minus `padding` on each side.
 
 While a row is too wide:
 
-1. If shortening the sections that have `shrink` on, each to no less than 20
-   columns, would make the row fit, shorten them with `…` and stop. The widest
+1. If shortening the sections that have `shrink` on, each to no less than its
+   `min_width` (20 columns of text by default, plus the icon), would make the
+   row fit, shorten them with `…` and stop. The widest
    is shortened first; when several are equally wide they are shortened evenly.
    Only as much is cut as the row needs.
 2. Otherwise drop the section with the lowest `priority`. Among sections with
@@ -409,6 +411,9 @@ Tips:
 
 - Give the sections you always want the highest priorities (10, 9, ...). Equal
   priorities are fine; position breaks the tie.
+- Lower `min_width` to let a section shrink further before others are dropped,
+  or raise it to keep more of it visible. With `min_width: 8`, the example above
+  keeps `🤖 Opus` down to 75 columns: `🏷️ refactor authent… | 📁 …al/src/handlers`.
 - `max_width` is a separate, fixed limit. It applies even when there is room,
   which helps keep a long session name from crowding the row.
 - Rows are fitted separately, so moving low-priority sections to a second row

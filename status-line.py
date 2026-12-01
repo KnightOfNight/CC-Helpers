@@ -217,7 +217,7 @@ def read_status(ctx: Ctx, untracked: bool) -> GitStatus | None:
 
 MAX_PRIORITY = 10  # priorities run 1 (dropped first) to MAX_PRIORITY (kept longest)
 COMMON_DEFAULTS = {"icon": "", "color": "", "empty": None, "priority": 1, "max_width": 0, "trim": "end",
-                   "shrink": False}
+                   "shrink": False, "min_width": 20}
 NULLABLE = frozenset({"icon", "color", "empty", "format"})  # null means "none" for these
 COMMON_HELP = {
     "icon": "symbol in front of the value",
@@ -227,6 +227,7 @@ COMMON_HELP = {
     "max_width": "always cut the value (not the icon) to this many columns (0 = no limit)",
     "trim": "which end gets cut: end or start",
     "shrink": "may be shortened with … rather than dropping other sections",
+    "min_width": "with shrink on, fitting leaves at least this many columns of the value (not the icon)",
 }
 ITEM_KEYS = frozenset({"section", "enabled"})
 
@@ -530,7 +531,6 @@ def flags(ctx: Ctx, opt: Opts) -> Result:
 # ---------------------------------------------------------------- rendering
 
 SGR_CODE = r"[0-9;]+"
-MIN_SHRUNK = 20  # fitting shortens a `shrink` section to no fewer columns than this
 
 
 def clean(s: str) -> str:
@@ -605,6 +605,7 @@ class Piece:
     priority: float
     trim_start: bool
     shrinkable: bool
+    min_width: int = 2  # columns of text fitting must leave when shrinking
     full: str = ""  # the text before any shortening
 
     def __post_init__(self) -> None:
@@ -702,7 +703,8 @@ class Line:
                       color=opts["color"] if part.color is None else part.color,
                       priority=opts["priority"],
                       trim_start=opts["trim"] == "start",
-                      shrinkable=opts["shrink"])
+                      shrinkable=opts["shrink"],
+                      min_width=max(int(opts["min_width"]), 2))  # 2 is "x…"; less is just "…"
         if not piece.plain:
             return self
         if opts["max_width"] >= 1:  # limits the value; the icon comes on top
@@ -714,8 +716,8 @@ class Line:
         """The pieces that fit in `budget` columns, shortened where allowed.
 
         Sections with `shrink` are shortened before anything is dropped, the
-        widest first and evenly between equals, but not below MIN_SHRUNK
-        columns.  Only when that can't make the row fit is the lowest
+        widest first and evenly between equals, but each keeps at least its
+        `min_width` columns of text.  Only when that can't make the row fit is the lowest
         priority piece dropped (rightmost first among equals), and the fitting
         starts over.  A lone piece is shortened as far as needed.
         """
@@ -725,10 +727,10 @@ class Line:
             return sum(map(width, pieces)) + sep * max(len(pieces) - 1, 0)
 
         def floor(p: Piece) -> int:
-            """The narrowest fitting may make `p`: MIN_SHRUNK, or the icon plus "x…"."""
+            """The narrowest fitting may make `p`: its icon plus `min_width` columns of text."""
             if not (p.shrinkable and p.text):
                 return p.width
-            return min(p.width, max(MIN_SHRUNK, (display_width(p.icon) + 1 if p.icon else 0) + 2))
+            return min(p.width, (display_width(p.icon) + 1 if p.icon else 0) + p.min_width)
 
         def drop_lowest(pieces: list[Piece]) -> None:
             del pieces[min(reversed(range(len(pieces))), key=lambda i: pieces[i].priority)]
@@ -768,8 +770,10 @@ Every section also takes these options:
   max_width  always shorten the value (not counting the icon) to this many
              columns with "…" (0 = no limit)
   trim       which end gets cut, "end" or "start"
-  shrink     true lets fitting shorten this section, down to 20 columns, before
-             dropping others when the row is too wide; on for cwd and session_name
+  shrink     true lets fitting shorten this section before dropping others when
+             the row is too wide; on for cwd and session_name
+  min_width  with shrink on, the fewest columns of the value (not counting the
+             icon) fitting leaves; default 20, at least 2
 
 "lines" holds up to {max_lines} rows; any section can go on any row, in any order.
 Items in a row are one of:
@@ -1056,7 +1060,8 @@ HELP_SECTION = (f"↑↓ select · space show/hide · +/- priority · → option
 HELP_OPTION = "↑↓ select · space on/off or change · +/- number · ← close · w save · q quit"
 # Numeric options the configurator can change: (lowest, highest, step).
 NUMBER_RANGES = {"priority": (1, MAX_PRIORITY, 1), "bar": (0, MAX_BAR, 1),
-                 "decimals": (0, MAX_DECIMALS, 1), "max_width": (0, 200, 5)}
+                 "decimals": (0, MAX_DECIMALS, 1), "max_width": (0, 200, 5),
+                 "min_width": (2, 200, 1)}
 
 type Slot = tuple[int, int | None, int | None]  # (line, index in line, option row); None index = header
 
@@ -1136,7 +1141,7 @@ def option_rows(entry: Entry) -> list[OptRow]:
         return []
     own = [k for k in sec.defaults if k not in COMMON_DEFAULTS]
     rows, text = [], []
-    for key in ["priority", *own, "shrink", "max_width", "trim", "color", "icon", "empty"]:
+    for key in ["priority", *own, "shrink", "min_width", "max_width", "trim", "color", "icon", "empty"]:
         default = sec.defaults[key]
         if key in sec.choices:
             rows += [OptRow(key, "choice", c) for c in sec.choices[key]]
