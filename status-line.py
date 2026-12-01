@@ -996,13 +996,13 @@ KEYS = {
     " ": "toggle", "\r": "toggle", "\n": "toggle", "x": "toggle",
     "+": "more", "=": "more", "-": "less", "_": "less",
     **{str(n): f"line{n}" for n in range(1, MAX_LINES + 1)},
-    "d": "data", "q": "quit", "\x1b": "quit",
+    "d": "data", "w": "write", "q": "quit", "\x1b": "quit",
 }
 LINE_ACTIONS = tuple(f"line{n}" for n in range(1, MAX_LINES + 1))
 LINE_KEYS = "/".join(map(str, range(1, MAX_LINES + 1)))
-HELP_SECTION = (f"↑↓ select · space show/hide · +/- priority · → options · q quit · "
+HELP_SECTION = (f"↑↓ select · space show/hide · +/- priority · → options · w save · q quit · "
                 f"J/K move · {LINE_KEYS} line · d data")
-HELP_OPTION = "↑↓ select · space on/off or change · +/- number · ← close · q quit"
+HELP_OPTION = "↑↓ select · space on/off or change · +/- number · ← close · w save · q quit"
 # Numeric options the configurator can change: (lowest, highest, step).
 NUMBER_RANGES = {"priority": (1, MAX_PRIORITY, 1), "bar": (0, MAX_BAR, 1),
                  "decimals": (0, MAX_DECIMALS, 1), "max_width": (0, 200, 5)}
@@ -1171,6 +1171,7 @@ class Configurator:
         self.sel: Slot = (last, 0, None)
         self.select(-len(self.slots()))
         self.scenario, self.scroll, self.prompt, self.message = 0, 0, False, ""
+        self.writes = 0  # saves made with w
 
     # ---- model
 
@@ -1306,7 +1307,7 @@ class Configurator:
             return None
         self.message = ""
         action = KEYS.get(key)
-        if not self.slots() and action not in ("data", "quit"):
+        if not self.slots() and action not in ("data", "write", "quit"):
             return None
         on_option = self.sel[2] is not None
         if on_option and action in ("move_up", "move_down", "close", *LINE_ACTIONS):
@@ -1350,6 +1351,8 @@ class Configurator:
                 self.put_on_line(int(action.removeprefix("line")) - 1)
             case "data":
                 self.scenario = (self.scenario + 1) % len(SCENARIOS)
+            case "write":
+                self.write()
             case "quit":
                 if not self.dirty:
                     return False
@@ -1495,6 +1498,20 @@ class Configurator:
             out.flush()
             termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 
+    def write(self) -> None:
+        """w: save now and keep editing."""
+        if not self.dirty:
+            self.message = "No changes to save."
+            return
+        try:
+            backup = self.save()
+        except OSError as e:
+            self.message = f"Couldn't save: {e}"
+            return
+        self.initial, self.converted, self.note = self.config(), False, ""  # the notes are about the old file
+        self.writes += 1
+        self.message = f"Saved {self.path.name}" + (f" (previous version: {backup.name})" if backup else "") + "."
+
     def save(self) -> Path | None:
         """Write the config atomically; returns the backup of the previous file, if any.
 
@@ -1554,7 +1571,15 @@ def configure(path: Path) -> int:
         print("Interrupted; nothing saved.")
         return 130
     if not save:
-        print("Not saved." if app.dirty else "No changes.")
+        match app.dirty, app.writes:
+            case True, 0:
+                print("Not saved.")
+            case True, _:
+                print(f"Saved {path} earlier; the changes after that were not saved.")
+            case False, 0:
+                print("No changes.")
+            case False, _:
+                print(f"Saved {path}.")
         return 0
     try:
         backup = app.save()
@@ -1615,8 +1640,14 @@ def main(argv: list[str]) -> int:
         return 1 if problems else 0
     for problem in problems:
         print(f"status-line: {problem}", file=sys.stderr)
+    demo = bool(args and args.demo)
+    if not demo and sys.stdin.isatty():  # run by hand: nothing will arrive, so don't wait for it
+        print("status-line: expects Claude Code's session data on stdin, and none comes from a terminal.\n"
+              "Try --demo to see it with sample data, --configure to edit the layout, or --help.",
+              file=sys.stderr)
+        return 2
     now = time.time()
-    data = demo_data(now) if args and args.demo else read_stdin()
+    data = demo_data(now) if demo else read_stdin()
     sys.stdout.write(build(cfg, Ctx(data, now=now), problems))
     if args and args.demo:
         sys.stdout.write("\n")
