@@ -82,7 +82,8 @@ session name, folder, branch, plan limits, cost, context and model.
 ## Command line
 
 Claude Code runs the script with no arguments and the session data on stdin.
-The options are for you:
+Run that way from a terminal, where no data comes, it prints a hint and exits
+with status 2 instead of waiting. The options are for you:
 
 | option | what it does |
 |---|---|
@@ -430,7 +431,8 @@ On a section:
 | `1` `2` `3` | move it to the end of that line (even the line it is on), and show it |
 | `→`, `l` or `o` | open its options |
 | `d` | switch the sample data: busy session, new session, API billing with a cold cache |
-| `q` or `Esc` | quit; if anything changed you are asked whether to save |
+| `w` | save now and keep editing |
+| `q` or `Esc` | quit; if anything changed since the last save you are asked whether to save |
 
 In an open options panel:
 
@@ -440,17 +442,20 @@ In an open options panel:
 | `space` | turn an on/off option on or off, or move to the next value (colors, `trim`); for lists such as `windows`, each entry has its own checkbox |
 | `+` `-` | change a number, or step through values backwards and forwards |
 | `←`, `h` | close the panel |
+| `w`, `q` | save, quit (as above) |
 
 Text options (icons, `empty`, `format`, labels, symbols) are listed at the
 bottom of the panel but can only be changed in the file.
 
 ### Saving
 
-When you quit after changing something, `y` saves, `n` quits without saving,
-and any other key goes back to editing. Ctrl-C quits without saving.
+`w` saves at any time without leaving the configurator. When you quit with
+unsaved changes, `y` saves, `n` quits without saving, and any other key goes
+back to editing. Ctrl-C quits without saving whatever changed since the last `w`.
 
 Saving writes the whole file in one step and keeps the old one next to it with
-`.bak` added, such as `status-line.json.bak`. If the config is a symlink, for
+`.bak` added, such as `status-line.json.bak`. Each save replaces the `.bak`, so
+after several `w` saves it holds the version before the latest one. If the config is a symlink, for
 example into a dotfiles repo, the file it points to is updated and the `.bak`
 goes next to that file. The file keeps its permissions, and
 top-level keys you added by hand, such as `_comment`, are kept. An option set to
