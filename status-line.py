@@ -1,15 +1,15 @@
 #!/usr/bin/env python3.15
-"""shy-status-line: a modular, config-driven Claude Code status line.
+"""status-line: a modular, config-driven Claude Code status line.
 
 Claude Code pipes a JSON description of the session to stdin on every refresh;
 this prints one row per configured line.  The layout lives in
-~/.claude/shy-status-line.json, so changing what is shown never needs a code
+~/.claude/status-line.json, so changing what is shown never needs a code
 change.  A new *kind* of section is one function decorated with @section.
 
-    shy-status-line.py --list-sections   every section, what it shows, its options
-    shy-status-line.py --check           validate the config file
-    shy-status-line.py --demo            render the config against sample data
-    shy-status-line.py --configure       pick and order items with a live preview
+    status-line.py --list-sections   every section, what it shows, its options
+    status-line.py --check           validate the config file
+    status-line.py --demo            render the config against sample data
+    status-line.py --configure       pick and order items with a live preview
 """
 
 import os
@@ -37,7 +37,7 @@ lazy import unicodedata
 lazy from datetime import datetime
 lazy from typing import Any
 
-CONFIG_PATH = Path.home() / ".claude" / "shy-status-line.json"
+CONFIG_PATH = Path.home() / ".claude" / "status-line.json"
 GIT_TIMEOUT = 2.0  # seconds; a hung git must not freeze the status line
 MAX_DECIMALS, MAX_BAR = 10, 100  # caps on options that size a string
 RESET = "\033[0m"
@@ -47,7 +47,7 @@ DEFAULT_COLORS = {
     "yellow": "33", "blue": "34", "magenta": "35", "cyan": "36", "white": "37",
 }
 
-# Used when the config file is missing or unreadable: the original bash layout.
+# Used when the config file is missing or unreadable.
 DEFAULT_CONFIG = {
     "separator": " | ",
     "separator_color": "dim",
@@ -224,7 +224,7 @@ COMMON_HELP = {
     "color": "text color",
     "empty": "shown when there is nothing to show (null hides the section)",
     "priority": f"1-{MAX_PRIORITY}; when the row is too wide, lower numbers are dropped first",
-    "max_width": "always cut to this many columns (0 = no limit)",
+    "max_width": "always cut the value (not the icon) to this many columns (0 = no limit)",
     "trim": "which end gets cut: end or start",
     "shrink": "may be shortened with … rather than dropping other sections",
 }
@@ -368,7 +368,10 @@ def cwd(ctx: Ctx, opt: Opts) -> Result:
             main = os.path.dirname(repo.common_dir) if os.path.basename(repo.common_dir) == ".git" else None
             inside = subpath(ctx.cwd, main).removeprefix("/") if opt["worktree_relative"] and main else ""
             return Part(inside or tildify(ctx.cwd, ctx.home), icon=opt["worktree_icon"])
-        name = (ctx.text("worktree.name") or ctx.text("workspace.git_worktree")
+        # worktree.* describes the session's --worktree, which may not be where the folder is now
+        session_wt = ctx.text("worktree.path")
+        same = session_wt is not None and os.path.realpath(session_wt) == os.path.realpath(repo.toplevel)
+        name = (ctx.text("workspace.git_worktree") or (ctx.text("worktree.name") if same else None)
                 or os.path.basename(repo.toplevel))
         return Part(name + subpath(ctx.cwd, repo.toplevel), icon=opt["worktree_icon"])
     return tildify(ctx.cwd, ctx.home)
@@ -443,7 +446,7 @@ def rate_limits(ctx: Ctx, opt: Opts) -> Result:
 def cost(ctx: Ctx, opt: Opts) -> Result:
     """Estimated session cost in USD (a client-side list-price estimate, not a bill)."""
     usd = ctx.num("cost.total_cost_usd")
-    return None if usd is None else f"${usd:.{min(int(opt['decimals']), MAX_DECIMALS)}f}"
+    return None if usd is None else f"${usd:.{min(max(int(opt['decimals']), 0), MAX_DECIMALS)}f}"
 
 
 @section("context", icon="🧠", color="dim", empty="--%", tokens=False, bar=0,
@@ -495,11 +498,12 @@ def lines_changed(ctx: Ctx, opt: Opts) -> Result:
     return f"+{added:.0f}/-{removed:.0f}" if added or removed else None
 
 
-@section("model", icon="🤖", color="dim", effort=True,
+@section("model", icon="🤖", color="dim", empty="--", effort=True,
          docs={"effort": "add the effort level (low … max)"})
 def model(ctx: Ctx, opt: Opts) -> Result:
     """Model display name, plus the effort level when `effort` is on and the model supports it."""
-    name = ctx.text("model.display_name") or "--"
+    if (name := ctx.text("model.display_name")) is None:
+        return None
     level = ctx.text("effort.level") if opt["effort"] else None
     return f"{name} {level}" if level else name
 
@@ -641,21 +645,18 @@ class Line:
         if (sec := SECTIONS.get(name)) is None:
             return self.warn(f"{name}?")
         opts = merge_opts(sec.defaults, overrides)
-        result = self._call(sec, opts)
+        try:
+            result = sec.fn(self.ctx, opts)
+        except Exception:
+            print(f"status-line: section {sec.name!r} failed", file=sys.stderr)
+            traceback.print_exc()
+            return self.warn(sec.name)  # one broken section shows its own ⚠, never blanks the row
         if result is None and opts["empty"] is not None:
             result = opts["empty"]
         return self._push(result, opts)
 
     def warn(self, text: str, *, priority: float = MAX_PRIORITY + 1) -> Line:  # outlasts every section
         return self._push(Part(text, icon="⚠", color="yellow"), COMMON_DEFAULTS | {"priority": priority})
-
-    def _call(self, sec: Section, opts: Opts) -> Result:
-        try:
-            return sec.fn(self.ctx, opts)
-        except Exception:
-            print(f"shy-status-line: section {sec.name!r} failed", file=sys.stderr)
-            traceback.print_exc()
-            return Part(sec.name, icon="⚠", color="yellow")
 
     def _push(self, result: Result, opts: Opts) -> Line:
         if result is None:
@@ -671,8 +672,8 @@ class Line:
                       shrinkable=opts["shrink"])
         if not piece.plain:
             return self
-        if opts["max_width"] > 0:
-            piece.shrink(int(opts["max_width"]))
+        if opts["max_width"] >= 1:  # limits the value; the icon comes on top
+            piece.text = truncate(piece.full, int(opts["max_width"]), at_start=piece.trim_start)
         self.pieces.append(piece)
         return self
 
@@ -713,7 +714,8 @@ Every section also takes these options:
   empty      shown when the section has nothing to say; null hides the section
   priority   1-{max_priority}; when a row is wider than the terminal and "fit" is on,
              the lowest priority is dropped first (rightmost first among equals)
-  max_width  shorten the value to this many columns with "…" (0 = no limit)
+  max_width  always shorten the value (not counting the icon) to this many
+             columns with "…" (0 = no limit)
   trim       which end gets cut, "end" or "start"
   shrink     true lets fitting shorten this section (rather than drop others)
              when the row is too wide; on for cwd and session_name
@@ -727,7 +729,7 @@ Top-level keys (see --default-config): separator, separator_color, colors,
 fit, padding (keep equal to statusLine.padding in settings.json), lines.
 Any item can have "enabled": false to keep it (and its options) in the file
 without showing it; --configure writes unchecked items this way.
-Keys starting with "_" are ignored anywhere, so "_comment" works as a comment."""
+Keys starting with "_" are ignored in any object, so "_comment" works as a comment."""
 
 
 def global_problem(key: str, value: object) -> str | None:
@@ -812,6 +814,8 @@ def check_config(cfg: Mapping[str, Any], raw: Mapping[str, Any]) -> Iterator[str
                 yield f"{where}: unknown color {value!r} (add it under \"colors\" or use an SGR code such as \"38;5;208\")"
             elif isinstance(value, Mapping):
                 for k, v in value.items():
+                    if isinstance(k, str) and k.startswith("_"):
+                        continue
                     if not isinstance(v, str):
                         yield f"{where}: {key}.{k} should be text, got {json.dumps(v)}"
                     elif key.endswith("colors") and bad_color(v):
@@ -932,14 +936,15 @@ def read_stdin() -> object:
 
 
 def list_sections() -> None:
+    width = max(len(k) for sec in SECTIONS.values() for k in sec.defaults if k not in COMMON_DEFAULTS)
     for sec in SECTIONS.values():
         print(f"{sec.name}\n  {sec.doc}")
         for key, value in sec.defaults.items():
             if key not in COMMON_DEFAULTS:
                 allowed = f" (any of: {', '.join(sec.choices[key])})" if key in sec.choices else ""
-                print(f"  {key:<14} {json.dumps(value, ensure_ascii=False)}  {sec.docs.get(key, '')}{allowed}")
+                print(f"  {key:<{width}} {json.dumps(value, ensure_ascii=False)}  {sec.docs.get(key, '')}{allowed}")
         common = {k: sec.defaults[k] for k in COMMON_DEFAULTS}
-        print(f"  common:      {json.dumps(common, ensure_ascii=False)}\n")
+        print(f"  {'common:':<{width}} {json.dumps(common, ensure_ascii=False)}\n")
     print(OPTIONS_HELP.format(colors=", ".join(DEFAULT_COLORS), max_lines=MAX_LINES,
                               max_priority=MAX_PRIORITY))
 
@@ -1227,8 +1232,7 @@ class Configurator:
         """Send the selected section to the end of line `target` (0-based) and show it."""
         e = self.entry(self.sel)
         r, i, _ = self.sel
-        if r != target:
-            self.rows[target].append(self.rows[r].pop(i))
+        self.rows[target].append(self.rows[r].pop(i))
         e.enabled = True
         self.sel = self.find(e)
         self.message = f"{e.name} is on line {target + 1}."
@@ -1367,8 +1371,8 @@ class Configurator:
         preview = build(cfg, Ctx(data, now=now, env=os.environ | {"COLUMNS": str(width)}), problems)
         problems = [p.removeprefix(f"{self.path}: ") for p in [*problems, *check_config(cfg, generated)]]
 
-        title = f" shy-status-line configurator · ~/{self.path.relative_to(Path.home())}" \
-            if self.path.is_relative_to(Path.home()) else f" shy-status-line configurator · {self.path}"
+        title = f" status-line configurator · ~/{self.path.relative_to(Path.home())}" \
+            if self.path.is_relative_to(Path.home()) else f" status-line configurator · {self.path}"
         state = " · modified " if self.dirty else " "
         top = [styled(width, (title, BOLD), (f" ({self.note})" if self.note else "", ""), (state, ""),
                       base=INVERSE),
@@ -1541,7 +1545,7 @@ def read_key(fd: int, timeout: float) -> str | None:
 
 def configure(path: Path) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print("shy-status-line: --configure needs an interactive terminal", file=sys.stderr)
+        print("status-line: --configure needs an interactive terminal", file=sys.stderr)
         return 1
     app = Configurator(path)
     try:
@@ -1568,7 +1572,7 @@ def configure(path: Path) -> int:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     # Defined here, not at module level, so argparse loads only when there are arguments.
     class Parser(argparse.ArgumentParser):
-        def error(self, message: str) -> None:  # usage to stderr, exit 1 (like the ~/bin scripts)
+        def error(self, message: str) -> None:  # usage to stderr, exit 1
             self.print_usage(sys.stderr)
             self.exit(1, f"{self.prog}: error: {message}\n")
 
@@ -1610,7 +1614,7 @@ def main(argv: list[str]) -> int:
             print(f"{path}: ok" if path.exists() else f"{path}: not found, so the built-in default is used")
         return 1 if problems else 0
     for problem in problems:
-        print(f"shy-status-line: {problem}", file=sys.stderr)
+        print(f"status-line: {problem}", file=sys.stderr)
     now = time.time()
     data = demo_data(now) if args and args.demo else read_stdin()
     sys.stdout.write(build(cfg, Ctx(data, now=now), problems))
@@ -1627,5 +1631,5 @@ if __name__ == "__main__":
     except Exception:
         # Claude Code blanks the line on a non-zero exit; say something instead.
         traceback.print_exc()
-        sys.stdout.write("⚠ shy-status-line")
+        sys.stdout.write("⚠ status-line")
         sys.exit(0)
