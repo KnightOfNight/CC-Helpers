@@ -376,13 +376,26 @@ minus `padding` on each side.
 
 While a row is too wide:
 
-1. Find the widest section that has `shrink` on. If shortening only that
-   section would make the row fit while leaving it at least 20 columns wide,
-   shorten it with `…` and stop.
+1. If shortening the sections that have `shrink` on, each to no less than 20
+   columns, would make the row fit, shorten them with `…` and stop. The widest
+   is shortened first; when several are equally wide they are shortened evenly.
+   Only as much is cut as the row needs.
 2. Otherwise drop the section with the lowest `priority`. Among sections with
    the same priority, the rightmost goes first. Then start again at step 1.
 
-A row with a single section left is shortened as much as needed.
+So a `shrink` section gives up columns before anything is dropped, and a
+section is dropped only when shortening can't make enough room. A row with a
+single section left is shortened as much as needed.
+
+A long session name and folder (both have `shrink` on by default) at 140, 100,
+75 and 55 columns, with priorities 10, 10, 9, 8 and 7 from left to right:
+
+```text
+🏷️ refactor authentication middleware for the billing service | 📁 ~/work/customer-portal/src/handlers | 🌿 main | 🧠 40% | 🤖 Opus
+🏷️ refactor authentication midd… | 📁 …customer-portal/src/handlers | 🌿 main | 🧠 40% | 🤖 Opus
+🏷️ refactor authenticati… | 📁 …-portal/src/handlers | 🌿 main | 🧠 40%
+🏷️ refactor authenticat… | 📁 …-portal/src/handlers
+```
 
 The default layout at three widths:
 

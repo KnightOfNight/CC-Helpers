@@ -16,7 +16,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
@@ -530,7 +530,7 @@ def flags(ctx: Ctx, opt: Opts) -> Result:
 # ---------------------------------------------------------------- rendering
 
 SGR_CODE = r"[0-9;]+"
-MIN_SHRUNK = 20  # fitting won't cut a piece narrower than this just to keep others
+MIN_SHRUNK = 20  # fitting shortens a `shrink` section to no fewer columns than this
 
 
 def clean(s: str) -> str:
@@ -633,6 +633,39 @@ class Piece:
         return theme.paint(f"{self.icon} {text}" if self.icon and text else self.icon or text, self.color)
 
 
+def level_out(pieces: list[Piece], over: int, floor: Callable[[Piece], int]) -> None:
+    """Shorten shrinkable pieces by `over` columns in all, widest first.
+
+    Finds the highest level L such that cutting every piece wider than L down
+    to L (but none below its floor) saves enough; pieces cut to exactly L
+    get back the columns that weren't needed, left to right.
+    """
+    tall = [(p, p.width, floor(p)) for p in pieces if floor(p) < p.width]
+    if not tall:
+        return
+
+    def target(width: int, low: int, level: int) -> int:
+        return max(min(width, level), low)
+
+    def saved(level: int) -> int:
+        return sum(w - target(w, low, level) for _, w, low in tall)
+
+    lo, hi = 0, max(w for _, w, _ in tall)  # saved(hi) == 0; find the largest level saving enough
+    if saved(lo) < over:
+        level = lo  # can't save enough: everything to its floor
+    else:
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (mid, hi) if saved(mid) >= over else (lo, mid)
+        level = lo
+    spare = max(saved(level) - over, 0)
+    for p, w, low in tall:
+        cut = target(w, low, level)
+        if spare and cut == level < w:
+            cut, spare = cut + 1, spare - 1
+        p.shrink(cut)
+
+
 class Line:
     """One status row: add sections with add(), then render()."""
 
@@ -677,29 +710,47 @@ class Line:
         self.pieces.append(piece)
         return self
 
-    def render(self, budget: int | None = None) -> str:
-        """Join the pieces, fitting them into `budget` columns when given.
+    def fit(self, budget: int) -> list[Piece]:
+        """The pieces that fit in `budget` columns, shortened where allowed.
 
-        While the row is too wide: if shortening the widest piece that allows it
-        (`shrink`) would fix it and leave that piece at least MIN_SHRUNK columns,
-        shorten it; otherwise drop the lowest priority piece (rightmost first
-        among equals).  A lone piece is shortened regardless.
+        Sections with `shrink` are shortened before anything is dropped, the
+        widest first and evenly between equals, but not below MIN_SHRUNK
+        columns.  Only when that can't make the row fit is the lowest
+        priority piece dropped (rightmost first among equals), and the fitting
+        starts over.  A lone piece is shortened as far as needed.
         """
-        pieces = list(self.pieces)
-        if budget is not None:
-            sep_width = display_width(self.theme.separator)
+        sep = display_width(self.theme.separator)
 
-            def overflow() -> int:
-                return sum(p.width for p in pieces) + sep_width * (len(pieces) - 1) - budget
+        def total(pieces: list[Piece], width: Callable[[Piece], int] = lambda p: p.width) -> int:
+            return sum(map(width, pieces)) + sep * max(len(pieces) - 1, 0)
 
-            while pieces and (over := overflow()) > 0:
-                widest = max((p for p in pieces if p.shrinkable or len(pieces) == 1),
-                             key=lambda p: p.width, default=None)
-                if widest and (len(pieces) == 1 or widest.width - over >= min(MIN_SHRUNK, budget)):
-                    widest.shrink(widest.width - over)
-                    if len(pieces) == 1 or overflow() <= 0:
-                        break  # fits, or can't get any smaller
-                del pieces[min(reversed(range(len(pieces))), key=lambda i: pieces[i].priority)]
+        def floor(p: Piece) -> int:
+            """The narrowest fitting may make `p`: MIN_SHRUNK, or the icon plus "x…"."""
+            if not (p.shrinkable and p.text):
+                return p.width
+            return min(p.width, max(MIN_SHRUNK, (display_width(p.icon) + 1 if p.icon else 0) + 2))
+
+        def drop_lowest(pieces: list[Piece]) -> None:
+            del pieces[min(reversed(range(len(pieces))), key=lambda i: pieces[i].priority)]
+
+        kept = list(self.pieces)
+        while True:
+            while len(kept) > 1 and total(kept) > budget and total(kept, floor) > budget:
+                drop_lowest(kept)
+            trial = [replace(p) for p in kept]  # shortening changes pieces; keep the originals
+            if len(trial) <= 1:
+                if trial:
+                    trial[0].shrink(budget)
+                return trial
+            if (over := total(trial) - budget) > 0:
+                level_out(trial, over, floor)
+            if total(trial) <= budget:
+                return trial
+            drop_lowest(kept)  # shortening fell short (wide characters); try with one fewer
+
+    def render(self, budget: int | None = None) -> str:
+        """Join the pieces, fitting them into `budget` columns when given."""
+        pieces = self.fit(budget) if budget is not None else self.pieces
         sep = self.theme.paint(self.theme.separator, self.theme.separator_color)
         return sep.join(p.render(self.theme) for p in pieces)
 
@@ -717,8 +768,8 @@ Every section also takes these options:
   max_width  always shorten the value (not counting the icon) to this many
              columns with "…" (0 = no limit)
   trim       which end gets cut, "end" or "start"
-  shrink     true lets fitting shorten this section (rather than drop others)
-             when the row is too wide; on for cwd and session_name
+  shrink     true lets fitting shorten this section, down to 20 columns, before
+             dropping others when the row is too wide; on for cwd and session_name
 
 "lines" holds up to {max_lines} rows; any section can go on any row, in any order.
 Items in a row are one of:
